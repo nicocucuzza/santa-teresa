@@ -32,10 +32,10 @@ class Cost extends Model
     protected function casts(): array
     {
         return [
-            'base_cost' => 'decimal:2',
-            'import_cost' => 'decimal:2',
-            'packaging_cost' => 'decimal:2',
-            'total_cost' => 'decimal:2',
+            'base_cost' => 'decimal:6',
+            'import_cost' => 'decimal:6',
+            'packaging_cost' => 'decimal:6',
+            'total_cost' => 'decimal:6',
             'created_at' => 'datetime',
         ];
     }

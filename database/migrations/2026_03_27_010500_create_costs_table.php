@@ -11,10 +11,10 @@ return new class () extends Migration {
         Schema::create('costs', function (Blueprint $table) {
             $table->id();
             $table->foreignId('variant_id')->constrained()->cascadeOnDelete();
-            $table->decimal('base_cost', 12, 2);
-            $table->decimal('import_cost', 12, 2);
-            $table->decimal('packaging_cost', 12, 2);
-            $table->decimal('total_cost', 12, 2);
+            $table->decimal('base_cost', 12, 6);
+            $table->decimal('import_cost', 12, 6);
+            $table->decimal('packaging_cost', 12, 6);
+            $table->decimal('total_cost', 12, 6);
             $table->timestamp('created_at')->useCurrent();
 
             $table->index(['variant_id', 'created_at']);
