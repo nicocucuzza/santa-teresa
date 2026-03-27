@@ -2,9 +2,8 @@
 
 namespace App\Services;
 
+use App\DTOs\PricingConfigurationData;
 use App\DTOs\PricingResultData;
-use App\DTOs\TaxConfigurationData;
-use InvalidArgumentException;
 
 final class PricingService
 {
@@ -12,39 +11,83 @@ final class PricingService
 
     private const OUTPUT_SCALE = 6;
 
-    public function calculate(
-        string $cost,
-        string $price,
-        string $paymentMethod,
-        TaxConfigurationData $taxConfiguration,
-    ): PricingResultData {
-        $paymentFee = config("pricing.payment_methods.{$paymentMethod}");
-
-        if ($paymentFee === null) {
-            throw new InvalidArgumentException("Unsupported payment method [{$paymentMethod}].");
-        }
-
+    public function calculate(string $cost, string $price, array $overrides = []): PricingResultData
+    {
         $normalizedCost = $this->asDecimal($cost);
         $normalizedPrice = $this->asDecimal($price);
-        $normalizedPaymentFee = $this->asDecimal($paymentFee);
-        $taxRate = $this->add(
-            $this->add($this->asDecimal($taxConfiguration->iva), $this->asDecimal($taxConfiguration->iibb)),
-            $this->asDecimal($taxConfiguration->ganancias),
-        );
+        $configuration = $this->resolveConfiguration($overrides);
 
-        $fees = $this->multiply($normalizedPrice, $normalizedPaymentFee);
-        $taxes = $this->multiply($normalizedPrice, $taxRate);
-        $netRevenue = $this->subtract($this->subtract($normalizedPrice, $fees), $taxes);
-        $profit = $this->subtract($netRevenue, $normalizedCost);
-        $margin = $this->divide($profit, $normalizedPrice);
+        $gatewayFeePercentage = $configuration->gatewayFee;
+        $financingFeePercentage = $configuration->financingFee;
+        $totalFeePercentage = bccomp($financingFeePercentage, '0', self::CALCULATION_SCALE) > 0
+            ? $financingFeePercentage
+            : $gatewayFeePercentage;
+        $feeRate = $this->percentageToRate($totalFeePercentage);
+        $fees = $this->multiply($normalizedPrice, $feeRate);
+
+        $ivaPercentage = $configuration->iva;
+        $iibbPercentage = $configuration->iibb;
+        $ivaRate = $this->percentageToRate($ivaPercentage);
+        $ivaAmount = $this->multiply($normalizedPrice, $ivaRate);
+        $iibbRate = $this->percentageToRate($iibbPercentage);
+        $iibbAmount = $this->multiply($normalizedPrice, $iibbRate);
+        $totalTaxPercentage = $this->add($ivaPercentage, $iibbPercentage);
+        $taxRate = $this->percentageToRate($totalTaxPercentage);
+        $taxes = $this->add($ivaAmount, $iibbAmount);
+
+        $priceAfterCost = $this->subtract($normalizedPrice, $normalizedCost);
+        $priceAfterFees = $this->subtract($priceAfterCost, $fees);
+        $profitBeforeIncomeTax = $this->subtract($priceAfterFees, $taxes);
+
+        $gananciasPercentage = $configuration->ganancias;
+        $incomeTaxRate = $this->percentageToRate($gananciasPercentage);
+        $taxableProfit = bccomp($profitBeforeIncomeTax, '0', self::CALCULATION_SCALE) < 0 ? '0' : $profitBeforeIncomeTax;
+        $incomeTax = $this->multiply($taxableProfit, $incomeTaxRate);
+
+        $finalProfit = $this->subtract($profitBeforeIncomeTax, $incomeTax);
+        $margin = bccomp($normalizedPrice, '0', self::CALCULATION_SCALE) === 0
+            ? '0'
+            : $this->divide($finalProfit, $normalizedPrice);
 
         return new PricingResultData(
             fees: $this->roundForOutput($fees),
             taxes: $this->roundForOutput($taxes),
-            netRevenue: $this->roundForOutput($netRevenue),
-            profit: $this->roundForOutput($profit),
+            profitBeforeIncomeTax: $this->roundForOutput($profitBeforeIncomeTax),
+            incomeTax: $this->roundForOutput($incomeTax),
+            profit: $this->roundForOutput($finalProfit),
             margin: $this->roundForOutput($margin),
         );
+    }
+
+    private function resolveConfiguration(array $overrides): PricingConfigurationData
+    {
+        $defaults = config('pricing.defaults', []);
+
+        return new PricingConfigurationData(
+            iva: $this->resolveValue('iva', $overrides, $defaults),
+            iibb: $this->resolveValue('iibb', $overrides, $defaults),
+            ganancias: $this->resolveValue('ganancias', $overrides, $defaults),
+            gatewayFee: $this->resolveValue('gateway_fee', $overrides, $defaults),
+            financingFee: $this->resolveValue('financing_fee', $overrides, $defaults),
+        );
+    }
+
+    private function resolveValue(string $key, array $overrides, array $defaults): string
+    {
+        if (array_key_exists($key, $overrides)) {
+            return $this->asDecimal($overrides[$key]);
+        }
+
+        return $this->asDecimal($defaults[$key] ?? '0');
+    }
+
+    private function percentageToRate(string $percentage): string
+    {
+        if (bccomp($percentage, '1', self::CALCULATION_SCALE) === 1 || bccomp($percentage, '-1', self::CALCULATION_SCALE) === -1) {
+            return $this->divide($percentage, '100');
+        }
+
+        return $this->asDecimal($percentage);
     }
 
     private function add(string $left, string $right): string

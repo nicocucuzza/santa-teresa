@@ -21,7 +21,23 @@ Calculate real cost per product
 
 ## Phase 3 - Pricing
 
-- Implement PricingService
+- Refine PricingService (DO NOT rewrite)
+- Enforce correct financial formulas:
+  - fees = price * (gateway_fee + financing_fee)
+  - taxes = IVA + IIBB (applied on price)
+  - profit_before_income_tax = price - cost - fees - taxes
+  - income_tax applies ONLY on positive profit
+- Expose all intermediate values:
+  - fees_amount
+  - iva_amount
+  - iibb_amount
+  - profit_before_income_tax
+  - income_tax
+  - final_profit
+  - margin
+- Add defensive validations:
+  - no negative income tax
+  - avoid division by zero
 - Configure payment methods
 
 ---

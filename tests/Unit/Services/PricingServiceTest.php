@@ -3,102 +3,188 @@
 namespace Tests\Unit\Services;
 
 use App\DTOs\PricingResultData;
-use App\DTOs\TaxConfigurationData;
 use App\Services\PricingService;
-use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 final class PricingServiceTest extends TestCase
 {
-    #[DataProvider('paymentMethodProvider')]
-    public function test_it_calculates_pricing_for_each_payment_method(
-        string $paymentMethod,
-        string $expectedFees,
-        string $expectedTaxes,
-        string $expectedNetRevenue,
-        string $expectedProfit,
-        string $expectedMargin,
-    ): void {
-        $result = (new PricingService())->calculate(
-            cost: '40.00',
-            price: '100.00',
-            paymentMethod: $paymentMethod,
-            taxConfiguration: new TaxConfigurationData(
-                iva: '0.21',
-                iibb: '0.03',
-                ganancias: '0.015',
-            ),
-        );
+    protected function setUp(): void
+    {
+        parent::setUp();
 
-        $this->assertInstanceOf(PricingResultData::class, $result);
-        $this->assertSame($expectedFees, $result->fees);
-        $this->assertSame($expectedTaxes, $result->taxes);
-        $this->assertSame($expectedNetRevenue, $result->netRevenue);
-        $this->assertSame($expectedProfit, $result->profit);
-        $this->assertSame($expectedMargin, $result->margin);
+        config([
+            'pricing.defaults' => [
+                'iva' => '0.105',
+                'iibb' => '0.03',
+                'ganancias' => '0.15',
+                'gateway_fee' => '0.0422',
+                'financing_fee' => '0',
+            ],
+        ]);
     }
 
-    public function test_cash_has_zero_fees(): void
+    public function test_it_matches_the_real_business_scenario_within_a_small_rounding_tolerance(): void
+    {
+        $service = new PricingService();
+        $results = [];
+        $scenarios = [
+            'card_1c' => [
+                'price' => '49990',
+                'gateway_fee' => '0.0422',
+                'financing_fee' => '0',
+                'iva' => '0.105',
+                'iibb' => '0.03',
+                'ganancias' => '0.15',
+                'expected_profit' => 18737.0,
+                'expected_margin' => 0.37,
+            ],
+            'card_3c' => [
+                'price' => '49990',
+                'gateway_fee' => '0.0422',
+                'financing_fee' => '0.1388',
+                'iva' => '0.105',
+                'iibb' => '0.03',
+                'ganancias' => '0.15',
+                'expected_profit' => 14634.0,
+                'expected_margin' => 0.29,
+            ],
+            'transfer' => [
+                'price' => '42492',
+                'gateway_fee' => '0.0242',
+                'financing_fee' => '0',
+                'iva' => '0.105',
+                'iibb' => '0.03',
+                'ganancias' => '0.15',
+                'expected_profit' => 14144.0,
+                'expected_margin' => 0.33,
+            ],
+        ];
+
+        foreach ($scenarios as $paymentMethod => $scenario) {
+            $result = $service->calculate(
+                cost: '19087',
+                price: $scenario['price'],
+                overrides: [
+                    'iva' => $scenario['iva'],
+                    'iibb' => $scenario['iibb'],
+                    'ganancias' => $scenario['ganancias'],
+                    'gateway_fee' => $scenario['gateway_fee'],
+                    'financing_fee' => $scenario['financing_fee'],
+                ],
+            );
+
+            $results[$paymentMethod] = $result;
+
+            $this->assertInstanceOf(PricingResultData::class, $result);
+            $this->assertEqualsWithDelta(
+                $scenario['expected_profit'],
+                (float) $result->profit,
+                100.0,
+                sprintf('%s profit is outside the expected range', $paymentMethod),
+            );
+            $this->assertEqualsWithDelta(
+                $scenario['expected_margin'],
+                (float) $result->margin,
+                0.02,
+                sprintf('%s margin is outside the expected range', $paymentMethod),
+            );
+        }
+
+        $this->assertNotSame($results['card_1c']->fees, $results['card_3c']->fees);
+        $this->assertNotSame($results['card_1c']->profit, $results['card_3c']->profit);
+        $this->assertNotSame($results['card_1c']->profit, $results['transfer']->profit);
+        $this->assertNotSame($results['card_3c']->profit, $results['transfer']->profit);
+    }
+
+    public function test_it_never_applies_income_tax_when_profit_before_income_tax_is_negative(): void
     {
         $result = (new PricingService())->calculate(
-            cost: '40.00',
+            cost: '150.00',
             price: '100.00',
-            paymentMethod: 'cash',
-            taxConfiguration: new TaxConfigurationData(
-                iva: '0.21',
-                iibb: '0.03',
-                ganancias: '0.015',
-            ),
+            overrides: [
+                'iva' => '0',
+                'iibb' => '0',
+                'ganancias' => '0.15',
+                'gateway_fee' => '0',
+                'financing_fee' => '0',
+            ],
+        );
+
+        $this->assertSame('-50.000000', $result->profitBeforeIncomeTax);
+        $this->assertSame('0.000000', $result->incomeTax);
+        $this->assertSame('-50.000000', $result->profit);
+    }
+
+    public function test_it_returns_zero_margin_when_price_is_zero(): void
+    {
+        $result = (new PricingService())->calculate(
+            cost: '0.00',
+            price: '0.00',
+            overrides: [
+                'iva' => '0',
+                'iibb' => '0',
+                'ganancias' => '0',
+                'gateway_fee' => '0',
+                'financing_fee' => '0',
+            ],
         );
 
         $this->assertSame('0.000000', $result->fees);
+        $this->assertSame('0.000000', $result->taxes);
+        $this->assertSame('0.000000', $result->profitBeforeIncomeTax);
+        $this->assertSame('0.000000', $result->incomeTax);
+        $this->assertSame('0.000000', $result->profit);
+        $this->assertSame('0.000000', $result->margin);
     }
 
-    public function test_card_6_applies_the_high_fee_configuration(): void
+    public function test_profit_is_always_profit_before_income_tax_minus_income_tax(): void
     {
         $result = (new PricingService())->calculate(
-            cost: '40.00',
-            price: '100.00',
-            paymentMethod: 'card_6',
-            taxConfiguration: new TaxConfigurationData(
-                iva: '0.21',
-                iibb: '0.03',
-                ganancias: '0.015',
-            ),
+            cost: '19087',
+            price: '49990',
+            overrides: [
+                'iva' => '0.105',
+                'iibb' => '0.03',
+                'ganancias' => '0.15',
+                'gateway_fee' => '0.0422',
+                'financing_fee' => '0',
+            ],
         );
 
-        $this->assertSame('23.000000', $result->fees);
-        $this->assertSame('11.500000', $result->profit);
+        $expectedProfit = bcsub($result->profitBeforeIncomeTax, $result->incomeTax, 6);
+
+        $this->assertSame($expectedProfit, $result->profit);
     }
 
-    public function test_it_calculates_margin_as_profit_divided_by_price(): void
+    public function test_it_accepts_percentage_style_inputs_without_breaking_rate_based_calculations(): void
     {
-        $result = (new PricingService())->calculate(
-            cost: '80.00',
-            price: '250.00',
-            paymentMethod: 'transfer',
-            taxConfiguration: new TaxConfigurationData(
-                iva: '0.21',
-                iibb: '0.03',
-                ganancias: '0.015',
-            ),
+        $rateBasedResult = (new PricingService())->calculate(
+            cost: '19087',
+            price: '49990',
+            overrides: [
+                'iva' => '0.105',
+                'iibb' => '0.03',
+                'ganancias' => '0.15',
+                'gateway_fee' => '0.0422',
+                'financing_fee' => '0',
+            ],
         );
 
-        $this->assertSame('6.050000', $result->fees);
-        $this->assertSame('63.750000', $result->taxes);
-        $this->assertSame('180.200000', $result->netRevenue);
-        $this->assertSame('100.200000', $result->profit);
-        $this->assertSame('0.400800', $result->margin);
-    }
+        $percentageStyleResult = (new PricingService())->calculate(
+            cost: '19087',
+            price: '49990',
+            overrides: [
+                'iva' => '10.5',
+                'iibb' => '3',
+                'ganancias' => '15',
+                'gateway_fee' => '4.22',
+                'financing_fee' => '0',
+            ],
+        );
 
-    public static function paymentMethodProvider(): array
-    {
-        return [
-            'card_1' => ['card_1', '4.220000', '25.500000', '70.280000', '30.280000', '0.302800'],
-            'card_3' => ['card_3', '13.880000', '25.500000', '60.620000', '20.620000', '0.206200'],
-            'card_6' => ['card_6', '23.000000', '25.500000', '51.500000', '11.500000', '0.115000'],
-            'transfer' => ['transfer', '2.420000', '25.500000', '72.080000', '32.080000', '0.320800'],
-            'cash' => ['cash', '0.000000', '25.500000', '74.500000', '34.500000', '0.345000'],
-        ];
+        $this->assertSame($rateBasedResult->fees, $percentageStyleResult->fees);
+        $this->assertSame($rateBasedResult->taxes, $percentageStyleResult->taxes);
+        $this->assertSame($rateBasedResult->profit, $percentageStyleResult->profit);
+        $this->assertSame($rateBasedResult->margin, $percentageStyleResult->margin);
     }
 }
